@@ -1,3 +1,8 @@
+3.0.0 / ????-??-??
+=====
+
+* Replace `is-promise` dependency with `instanceof` check (drops support for non-native promises)
+
 2.3.0
 =====
 

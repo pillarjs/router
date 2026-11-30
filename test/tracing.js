@@ -1767,130 +1767,37 @@ describeTracing('TracingChannel', function () {
     })
 
     for (const kind of ['handler', 'error handler', 'parameter callback']) {
-      for (const native of [true, false]) {
-        const label = native ? 'promise' : 'non-native thenable'
-
-        it('should set the resolved value of ' + (kind === 'error handler' ? 'an ' : 'a ') + kind + ' ' + label + ' as the result at asyncStart', async function () {
-          const at = snapshots()
-          const { router, server } = traced()
-
-          // Resolves to 'done' after running work
-          function settle (work) {
-            if (native) return Promise.resolve().then(function () { work(); return 'done' })
-            return { then (resolve) { setImmediate(function () { work(); resolve('done') }) } }
-          }
-          const subjects = {
-            handler: function subject (req, res) { return settle(function () { res.end('ok') }) },
-            'error handler': function subject (err, req, res, next) {
-              assert.strictEqual(err.message, 'boom')
-              return settle(next)
-            },
-            'parameter callback': function subject (req, res, next) { return settle(next) }
-          }
-          const subject = subjects[kind]
-
-          if (kind === 'parameter callback') router.param('id', subject)
-          if (kind === 'error handler') {
-            router.use(function fail (req, res, next) { next(new Error('boom')) })
-            router.use(subject)
-          }
-          router.get('/users/:id', kind === 'handler' ? subject : function user (req, res) { res.end('ok') })
-
-          await request(server).get('/users/1').expect(200, 'ok')
-
-          assert.strictEqual(at('subject', 'end').done, false, 'neither result nor error before it settles')
-          assert.strictEqual(at('subject', 'asyncStart').result, 'done')
-          assert.strictEqual(at('subject', 'asyncEnd').result, 'done')
-        })
-      }
-    }
-
-    for (const kind of ['handler', 'parameter callback']) {
-      for (const outcome of ['resolves', 'rejects']) {
-        it('should publish asyncStart and asyncEnd after end when a ' + kind + ' thenable ' + outcome + ' synchronously', async function () {
-          const at = snapshots()
-          const { router, server } = traced()
-
-          function subject (req, res, next) {
-            if (kind === 'parameter callback' && outcome === 'resolves') next()
-            if (kind === 'handler' && outcome === 'resolves') res.end('ok')
-            return {
-              then (resolve, reject) {
-                if (outcome === 'resolves') resolve('val')
-                else reject(new Error('boom'))
-              }
-            }
-          }
-
-          if (kind === 'parameter callback') router.param('id', subject)
-          router.get('/users/:id', kind === 'handler' ? subject : function user (req, res) { res.end('ok') })
-          router.use(recover)
-
-          await request(server).get('/users/1').expect(outcome === 'resolves' ? 200 : 500)
-
-          const phases = at.phases('subject').filter(function (phase) { return phase !== 'error' })
-          assert.deepStrictEqual(phases, ['end', 'asyncStart', 'asyncEnd'])
-          assert.strictEqual(at('subject', 'end').done, false)
-          assert.strictEqual(at('subject', 'asyncEnd').done, true)
-          if (outcome === 'resolves') assert.strictEqual(at('subject', 'asyncEnd').result, 'val')
-        })
-      }
-    }
-
-    for (const kind of ['middleware', 'route handler', 'parameter callback']) {
-      it('should treat a ' + kind + ' thenable whose then throws as a rejection', async function () {
+      it('should set the resolved value of ' + (kind === 'error handler' ? 'an ' : 'a ') + kind + ' promise as the result at asyncStart', async function () {
         const at = snapshots()
         const { router, server } = traced()
 
-        function subject () {
-          return { then () { throw new Error('bad then') } }
+        // Resolves to 'done' after running work
+        function settle (work) {
+          return Promise.resolve().then(function () { work(); return 'done' })
         }
+        const subjects = {
+          handler: function subject (req, res) { return settle(function () { res.end('ok') }) },
+          'error handler': function subject (err, req, res, next) {
+            assert.strictEqual(err.message, 'boom')
+            return settle(next)
+          },
+          'parameter callback': function subject (req, res, next) { return settle(next) }
+        }
+        const subject = subjects[kind]
 
-        if (kind === 'middleware') router.use(subject)
         if (kind === 'parameter callback') router.param('id', subject)
-        router.get('/users/:id', kind === 'route handler' ? subject : function user (req, res) { res.end('ok') })
-        router.use(recover)
+        if (kind === 'error handler') {
+          router.use(function fail (req, res, next) { next(new Error('boom')) })
+          router.use(subject)
+        }
+        router.get('/users/:id', kind === 'handler' ? subject : function user (req, res) { res.end('ok') })
 
-        await request(server).get('/users/1').expect(500, 'bad then')
+        await request(server).get('/users/1').expect(200, 'ok')
 
-        // A parameter callback forwards the error before returning, like next(err) then a promise
-        assert.deepStrictEqual(at.phases('subject'), kind === 'parameter callback'
-          ? ['error', 'end', 'asyncStart', 'asyncEnd']
-          : ['end', 'error', 'asyncStart', 'asyncEnd'])
-        assert.strictEqual(at('subject', 'end').done, false)
-        assert.strictEqual(at('subject', 'asyncEnd').done, true)
+        assert.strictEqual(at('subject', 'end').done, false, 'neither result nor error before it settles')
+        assert.strictEqual(at('subject', 'asyncStart').result, 'done')
+        assert.strictEqual(at('subject', 'asyncEnd').result, 'done')
       })
-    }
-
-    for (const kind of ['middleware', 'parameter callback']) {
-      for (const misuse of ['throws', 'rejects']) {
-        it('should settle a ' + kind + ' thenable once when it resolves and then ' + misuse, async function () {
-          const at = snapshots()
-          const { router, server } = traced()
-
-          function subject (req, res, next) {
-            return {
-              then (resolve, reject) {
-                resolve('val')
-                if (misuse === 'throws') throw new Error('late')
-                reject(new Error('late'))
-              }
-            }
-          }
-
-          if (kind === 'middleware') router.use(subject)
-          if (kind === 'parameter callback') router.param('id', subject)
-          router.get('/users/:id', function user (req, res) { res.end('ok') })
-          router.use(recover)
-
-          // Routing still gets the late error, as it does untraced
-          await request(server).get('/users/1').expect(500, 'late')
-
-          const phases = at.phases('subject').filter(function (phase) { return phase !== 'error' })
-          assert.deepStrictEqual(phases, ['end', 'asyncStart', 'asyncEnd'])
-          assert.strictEqual(at('subject', 'asyncEnd').result, 'val')
-        })
-      }
     }
 
     for (const subscribed of [false, true]) {
